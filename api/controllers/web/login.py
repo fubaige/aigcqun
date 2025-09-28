@@ -1,3 +1,4 @@
+from flask import make_response, request
 from flask_restx import Resource, reqparse
 from jwt import InvalidTokenError
 
@@ -11,7 +12,15 @@ from controllers.console.error import AccountBannedError
 from controllers.console.wraps import only_edition_enterprise, setup_required
 from controllers.web import web_ns
 from libs.helper import email
+from libs.passport import PassportService
 from libs.password import valid_password
+from libs.token import (
+    clear_access_token_from_cookie,
+    clear_passport_from_cookie,
+    set_access_token_to_cookie,
+    extract_access_token,
+    extract_webapp_passport,
+)
 from services.account_service import AccountService
 from services.webapp_auth_service import WebAppAuthService
 
@@ -50,17 +59,58 @@ class LoginApi(Resource):
             raise AuthenticationFailedError()
 
         token = WebAppAuthService.login(account=account)
-        return {"result": "success", "data": {"access_token": token}}
+        response = make_response({"result": "success", "data": {"access_token": token}})
+        set_access_token_to_cookie(request, response, token, samesite="None")
+        return response
 
+@web_ns.route("/login/status")
+class LoginStatusApi(Resource):
+    @setup_required
+    @web_ns.doc("web_app_login_status")
+    @web_ns.doc(description="Check login status")
+    @web_ns.doc(
+        responses={
+            200: "Login status",
+            401: "Login status",
+        }
+    )
+    def get(self):
+        app_code = request.args.get("app_code")
+        token = extract_access_token(request)
+        if not app_code:
+            return {
+                "logged_in": bool(token),
+                "app_logged_in": False,
+            }
+        passport: str | None = extract_webapp_passport(app_code, request)
+        try:
+            verified = PassportService().verify(passport)
+            return {
+                "logged_in": bool(token),
+                "app_logged_in": bool(app_code) and verified.get("app_code") == app_code,
+            }
+        except Exception:
+            return {
+                "logged_in": bool(token),
+                "app_logged_in": False,
+            }
 
-# class LogoutApi(Resource):
-#     @setup_required
-#     def get(self):
-#         account = cast(Account, flask_login.current_user)
-#         if isinstance(account, flask_login.AnonymousUserMixin):
-#             return {"result": "success"}
-#         flask_login.logout_user()
-#         return {"result": "success"}
+@web_ns.route("/logout")
+class LogoutApi(Resource):
+    @setup_required
+    @web_ns.doc("web_app_logout")
+    @web_ns.doc(description="Logout user from web application")
+    @web_ns.doc(
+        responses={
+            200: "Logout successful",
+        }
+    )
+    def post(self):
+        response = make_response({"result": "success"})
+        app_code = request.args.get("app_code")
+        clear_access_token_from_cookie(request, response, samesite="None")
+        clear_passport_from_cookie(app_code, request, response, samesite="None")
+        return response
 
 
 @web_ns.route("/email-code-login")
@@ -92,8 +142,9 @@ class EmailCodeLoginSendEmailApi(Resource):
             raise AuthenticationFailedError()
         else:
             token = WebAppAuthService.send_email_code_login_email(account=account, language=language)
-
-        return {"result": "success", "data": token}
+        response = make_response({"result": "success", "data": {"access_token": token}})
+        set_access_token_to_cookie(request, response, token, samesite="None")
+        return response
 
 
 @web_ns.route("/email-code-login/validity")
@@ -136,4 +187,6 @@ class EmailCodeLoginApi(Resource):
 
         token = WebAppAuthService.login(account=account)
         AccountService.reset_login_error_rate_limit(args["email"])
-        return {"result": "success", "data": {"access_token": token}}
+        response = make_response({"result": "success", "data": {"access_token": token}})
+        set_access_token_to_cookie(request, response, token, samesite="None")
+        return response
